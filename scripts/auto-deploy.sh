@@ -143,18 +143,39 @@ create_dynamodb_tables() {
       --attribute-definitions AttributeName=threadId,AttributeType=S \
       --key-schema AttributeName=threadId,KeyType=HASH \
       --billing-mode PAY_PER_REQUEST \
-      --ttl-specification Enabled=true,AttributeName=ttl \
       --region "$AWS_REGION" \
       >/dev/null; then
       error "Failed to create $DYNAMODB_THREADS_TABLE table. See the AWS CLI error above."
     fi
-    
-    log "Waiting for $DYNAMODB_THREADS_TABLE to be active (timeout: 60s)..."
-    if ! timeout 60 aws dynamodb wait table-exists --table-name "$DYNAMODB_THREADS_TABLE" --region "$AWS_REGION" 2>/dev/null; then
-      warn "Table creation may still be in progress. You can check manually in AWS Console."
-    else
-      log "Table $DYNAMODB_THREADS_TABLE ready"
+  fi
+
+  log "Waiting for $DYNAMODB_THREADS_TABLE to be active (timeout: 60s)..."
+  if ! timeout 60 aws dynamodb wait table-exists --table-name "$DYNAMODB_THREADS_TABLE" --region "$AWS_REGION"; then
+    error "Timed out waiting for $DYNAMODB_THREADS_TABLE to become active."
+  fi
+  log "Table $DYNAMODB_THREADS_TABLE ready"
+  local ttl_status
+  if ! ttl_status=$(aws dynamodb describe-time-to-live \
+    --table-name "$DYNAMODB_THREADS_TABLE" \
+    --query 'TimeToLiveDescription.TimeToLiveStatus' \
+    --output text \
+    --region "$AWS_REGION"); then
+    error "Failed to check TTL status for $DYNAMODB_THREADS_TABLE."
+  fi
+
+  if [[ "$ttl_status" == "DISABLED" ]]; then
+    if ! aws dynamodb update-time-to-live \
+      --table-name "$DYNAMODB_THREADS_TABLE" \
+      --time-to-live-specification Enabled=true,AttributeName=ttl \
+      --region "$AWS_REGION" \
+      >/dev/null; then
+      error "Failed to enable TTL for $DYNAMODB_THREADS_TABLE."
     fi
+    log "TTL enabled for $DYNAMODB_THREADS_TABLE"
+  elif [[ "$ttl_status" == "ENABLED" || "$ttl_status" == "ENABLING" ]]; then
+    log "TTL already enabled or enabling for $DYNAMODB_THREADS_TABLE"
+  else
+    error "Unexpected TTL status for $DYNAMODB_THREADS_TABLE: $ttl_status"
   fi
   
   # UserPreferences table
@@ -177,11 +198,10 @@ create_dynamodb_tables() {
     fi
     
     log "Waiting for $DYNAMODB_PREFERENCES_TABLE to be active (timeout: 60s)..."
-    if ! timeout 60 aws dynamodb wait table-exists --table-name "$DYNAMODB_PREFERENCES_TABLE" --region "$AWS_REGION" 2>/dev/null; then
-      warn "Table creation may still be in progress. You can check manually in AWS Console."
-    else
-      log "Table $DYNAMODB_PREFERENCES_TABLE ready"
+    if ! timeout 60 aws dynamodb wait table-exists --table-name "$DYNAMODB_PREFERENCES_TABLE" --region "$AWS_REGION"; then
+      error "Timed out waiting for $DYNAMODB_PREFERENCES_TABLE to become active."
     fi
+    log "Table $DYNAMODB_PREFERENCES_TABLE ready"
   fi
 }
 
@@ -196,13 +216,13 @@ create_s3_bucket() {
       aws s3api create-bucket \
         --bucket "$S3_BUCKET" \
         --region "$AWS_REGION" \
-        >/dev/null 2>&1
+        >/dev/null
     else
       aws s3api create-bucket \
         --bucket "$S3_BUCKET" \
         --region "$AWS_REGION" \
         --create-bucket-configuration LocationConstraint="$AWS_REGION" \
-        >/dev/null 2>&1
+        >/dev/null
     fi
     log "Bucket created"
   fi
@@ -212,7 +232,7 @@ create_s3_bucket() {
   aws s3api put-public-access-block \
     --bucket "$S3_BUCKET" \
     --public-access-block-configuration "BlockPublicAcls=true,IgnorePublicAcls=true,BlockPublicPolicy=true,RestrictPublicBuckets=true" \
-    >/dev/null 2>&1
+    >/dev/null
   
   # Add lifecycle rule
   log "Adding 7-day lifecycle rule..."
@@ -226,7 +246,7 @@ create_s3_bucket() {
         "Filter": {"Prefix": "threads/"}
       }]
     }' \
-    >/dev/null 2>&1
+    >/dev/null
   
   log "S3 bucket ready"
 }
@@ -270,7 +290,7 @@ create_lambda_role() {
         ]
       }]
     }" \
-    >/dev/null 2>&1
+    >/dev/null
   
   # Attach S3 policy
   log "Attaching S3 policy..."
@@ -285,7 +305,7 @@ create_lambda_role() {
         \"Resource\": \"arn:aws:s3:::${S3_BUCKET}/*\"
       }]
     }" \
-    >/dev/null 2>&1
+    >/dev/null
   
   # Attach Bedrock policy
   log "Attaching Bedrock policy..."
@@ -300,14 +320,14 @@ create_lambda_role() {
         "Resource": "*"
       }]
     }' \
-    >/dev/null 2>&1
+    >/dev/null
   
   # Attach CloudWatch Logs policy
   log "Attaching CloudWatch Logs policy..."
   aws iam attach-role-policy \
     --role-name "$LAMBDA_ROLE_NAME" \
     --policy-arn "arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole" \
-    >/dev/null 2>&1 || true
+    >/dev/null
   
   log "IAM role ready"
   log "Waiting 5s for IAM propagation..."
@@ -339,7 +359,7 @@ deploy_lambda() {
   log "Creating deployment package..."
   zip -r "$zip_file" . \
     -x ".git*" ".env*" "__pycache__/*" "*.pyc" "venv/*" "*.egg-info/*" \
-    >/dev/null 2>&1
+    >/dev/null
   
   cd - >/dev/null
   
@@ -350,7 +370,7 @@ deploy_lambda() {
       --function-name "$LAMBDA_FUNCTION_NAME" \
       --zip-file "fileb://$zip_file" \
       --region "$AWS_REGION" \
-      >/dev/null 2>&1
+      >/dev/null
     
     # Wait for update to complete
     sleep 3
@@ -365,7 +385,7 @@ deploy_lambda() {
       --timeout 30 \
       --memory-size 512 \
       --region "$AWS_REGION" \
-      >/dev/null 2>&1
+      >/dev/null
   fi
   
   # Update environment variables
@@ -379,7 +399,7 @@ deploy_lambda() {
       S3_BUCKET_NAME=$S3_BUCKET
     }" \
     --region "$AWS_REGION" \
-    >/dev/null 2>&1
+    >/dev/null
   
   # Create or get Function URL
   log "Setting up Lambda Function URL..."
@@ -424,7 +444,7 @@ VITE_API_BASE_URL=$LAMBDA_FUNCTION_URL
 EOF
   
   log "Building with Vite..."
-  VITE_API_BASE_URL="$LAMBDA_FUNCTION_URL" npm run build >/dev/null 2>&1
+  VITE_API_BASE_URL="$LAMBDA_FUNCTION_URL" npm run build >/dev/null
   
   log "Frontend built to: $FRONTEND_DIR/dist"
   

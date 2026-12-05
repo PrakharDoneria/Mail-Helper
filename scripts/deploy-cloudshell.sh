@@ -46,8 +46,25 @@ aws dynamodb create-table \
   --attribute-definitions AttributeName=threadId,AttributeType=S \
   --key-schema AttributeName=threadId,KeyType=HASH \
   --billing-mode PAY_PER_REQUEST \
-  --ttl-specification Enabled=true,AttributeName=ttl \
   --region "$AWS_REGION" 2>/dev/null || warn "Table $DYNAMODB_THREADS_TABLE already exists"
+
+aws dynamodb wait table-exists --table-name "$DYNAMODB_THREADS_TABLE" --region "$AWS_REGION"
+ttl_status=$(aws dynamodb describe-time-to-live \
+  --table-name "$DYNAMODB_THREADS_TABLE" \
+  --query 'TimeToLiveDescription.TimeToLiveStatus' \
+  --output text \
+  --region "$AWS_REGION")
+if [[ "$ttl_status" == "DISABLED" ]]; then
+  aws dynamodb update-time-to-live \
+    --table-name "$DYNAMODB_THREADS_TABLE" \
+    --time-to-live-specification Enabled=true,AttributeName=ttl \
+    --region "$AWS_REGION" >/dev/null
+  log "TTL enabled for $DYNAMODB_THREADS_TABLE"
+elif [[ "$ttl_status" == "ENABLED" || "$ttl_status" == "ENABLING" ]]; then
+  log "TTL already enabled or enabling for $DYNAMODB_THREADS_TABLE"
+else
+  error "Unexpected TTL status for $DYNAMODB_THREADS_TABLE: $ttl_status"
+fi
 
 aws dynamodb create-table \
   --table-name "$DYNAMODB_PREFERENCES_TABLE" \
