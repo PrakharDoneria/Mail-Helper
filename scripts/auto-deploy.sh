@@ -670,6 +670,7 @@ EOF
   create_lambda_role
   deploy_lambda
   build_frontend
+  deploy_amplify
   output_results
   
   log "Deployment completed successfully!"
