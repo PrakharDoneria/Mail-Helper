@@ -430,7 +430,7 @@ deploy_lambda() {
     LAMBDA_FUNCTION_URL=$(aws lambda create-function-url-config \
       --function-name "$LAMBDA_FUNCTION_NAME" \
       --auth-type NONE \
-      --cors '{"AllowOrigins":["*"],"AllowMethods":["GET","POST","DELETE","OPTIONS"],"AllowHeaders":["*"]}' \
+      --cors '{"AllowOrigins":["*"],"AllowMethods":["*"],"AllowHeaders":["*"]}' \
       --region "$AWS_REGION" \
       --query 'FunctionUrl' \
       --output text)
