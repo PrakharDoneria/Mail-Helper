@@ -555,9 +555,8 @@ output_results() {
 📡 Lambda Function URL (Backend API):
    $LAMBDA_FUNCTION_URL
 
-📱 Frontend:
-   Local Build:       $FRONTEND_DIR/dist
-   Ready for:         Manual S3 upload or Amplify deployment
+📱 Frontend Live URL:
+   ${AMPLIFY_URL:-Not deployed}
 
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 📋 NEXT STEPS
