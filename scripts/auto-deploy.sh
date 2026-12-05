@@ -469,43 +469,52 @@ EOF
 
 deploy_amplify() {
   header "Deploying to Amplify"
-  
-  # Check if git repo exists
-  if [ ! -d "$PROJECT_ROOT/.git" ]; then
-    warn "No git repository found"
-    info "To deploy to Amplify, run:"
-    echo "  cd $PROJECT_ROOT"
-    echo "  git init"
-    echo "  git add ."
-    echo "  git commit -m 'Initial commit'"
-    echo "  git remote add origin <your-github-repo>"
-    echo "  git push -u origin main"
-    echo ""
-    echo "Then set up Amplify in AWS Console:"
-    echo "  1. Create new Amplify app"
-    echo "  2. Connect your repository"
-    echo "  3. Set environment variable: VITE_API_BASE_URL=$LAMBDA_FUNCTION_URL"
-    echo "  4. Deploy"
-    return 0
+
+  local dist_dir="$FRONTEND_DIR/dist"
+  if [ ! -d "$dist_dir" ]; then
+    warn "Frontend build directory not found: $dist_dir"
+    return 1
   fi
-  
-  # Check if amplify CLI is installed
-  if ! command -v amplify &> /dev/null; then
-    warn "Amplify CLI not installed"
-    info "Install with: npm install -g @aws-amplify/cli"
-    info "Then run: amplify init && amplify add hosting && amplify publish"
-    return 0
+
+  # Find or create Amplify app
+  local app_id
+  app_id=$(aws amplify list-apps --region "$AWS_REGION" \
+    --query "apps[?name=='$AMPLIFY_APP_NAME'].appId | [0]" --output text 2>/dev/null)
+
+  if [ -z "$app_id" ] || [ "$app_id" = "None" ]; then
+    log "Creating Amplify app '$AMPLIFY_APP_NAME'..."
+    app_id=$(aws amplify create-app --name "$AMPLIFY_APP_NAME" --region "$AWS_REGION" \
+      --query 'app.appId' --output text)
+  else
+    log "Using existing Amplify app: $app_id"
   fi
-  
-  log "Pushing to git repository..."
-  git -C "$PROJECT_ROOT" add -A 2>/dev/null || true
-  git -C "$PROJECT_ROOT" commit -m "Auto-deploy $(date +%Y-%m-%d\ %H:%M:%S)" 2>/dev/null || true
-  git -C "$PROJECT_ROOT" push 2>/dev/null || warn "Could not push to git"
-  
-  log "To complete Amplify deployment:"
-  echo "  1. Run: amplify init"
-  echo "  2. Run: amplify add hosting"
-  echo "  3. Run: amplify publish"
+
+  # Find or create 'main' branch
+  if ! aws amplify get-branch --app-id "$app_id" --branch-name "main" --region "$AWS_REGION" >/dev/null 2>&1; then
+    log "Creating 'main' branch..."
+    aws amplify create-branch --app-id "$app_id" --branch-name "main" --region "$AWS_REGION" >/dev/null
+  fi
+
+  # Zip dist/ and deploy via Amplify manual deployment
+  local dist_zip="/tmp/frontend-dist.zip"
+  rm -f "$dist_zip"
+  (cd "$dist_dir" && zip -r "$dist_zip" . >/dev/null)
+
+  log "Uploading frontend build to Amplify..."
+  local deploy_info
+  deploy_info=$(aws amplify create-deployment --app-id "$app_id" --branch-name "main" --region "$AWS_REGION" \
+    --query '[jobId, zipUploadUrl]' --output text)
+  local job_id
+  local upload_url
+  job_id=$(echo "$deploy_info" | awk '{print $1}')
+  upload_url=$(echo "$deploy_info" | awk '{print $2}')
+
+  curl -s -X PUT -T "$dist_zip" "$upload_url" >/dev/null
+  aws amplify start-deployment --app-id "$app_id" --branch-name "main" --job-id "$job_id" --region "$AWS_REGION" >/dev/null
+  rm -f "$dist_zip"
+
+  AMPLIFY_URL="https://main.${app_id}.amplifyapp.com"
+  log "📱 Frontend Live URL: $AMPLIFY_URL"
 }
 
 # ============================================================================

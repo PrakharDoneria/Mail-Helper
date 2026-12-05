@@ -261,7 +261,7 @@ export default function App() {
             >
               {showMenu ? <X size={24} /> : <Menu size={24} />}
             </button>
-            <h1 className="text-xl font-bold text-blue-600">Email Agent</h1>
+            <h1 className="text-xl font-bold text-blue-600">Vivek's Email Assistant</h1>
           </div>
 
           <div className="flex items-center gap-2">
