@@ -356,8 +356,7 @@ deploy_lambda() {
   
   # Install dependencies
   log "Installing Python dependencies..."
-  mkdir -p python
-  pip install -r requirements.txt -t python/ --quiet 2>/dev/null || pip install -r requirements.txt -t python/
+  pip install -r requirements.txt -t . --quiet 2>/dev/null || pip install -r requirements.txt -t .
   
   # Create zip
   log "Creating deployment package..."
@@ -436,6 +435,22 @@ deploy_lambda() {
       --output text)
   fi
   
+  # Ensure public invoke permissions for Function URL (InvokeFunctionUrl + InvokeFunction)
+  aws lambda add-permission \
+    --function-name "$LAMBDA_FUNCTION_NAME" \
+    --statement-id FunctionURLAllowPublicAccess \
+    --action lambda:InvokeFunctionUrl \
+    --principal "*" \
+    --function-url-auth-type NONE \
+    --region "$AWS_REGION" >/dev/null 2>&1 || true
+
+  aws lambda add-permission \
+    --function-name "$LAMBDA_FUNCTION_NAME" \
+    --statement-id FunctionURLAllowInvokeFunction \
+    --action lambda:InvokeFunction \
+    --principal "*" \
+    --region "$AWS_REGION" >/dev/null 2>&1 || true
+
   log "Lambda Function URL: $LAMBDA_FUNCTION_URL"
   
   # Cleanup
