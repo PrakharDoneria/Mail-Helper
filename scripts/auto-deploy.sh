@@ -363,12 +363,18 @@ deploy_lambda() {
   
   cd - >/dev/null
   
+  # Upload deployment package to S3 (bypasses 70MB direct upload limit)
+  local s3_key="lambda/deployment.zip"
+  log "Uploading deployment package to S3..."
+  aws s3 cp "$zip_file" "s3://$S3_BUCKET/$s3_key" --region "$AWS_REGION" >/dev/null
+  
   # Check if function exists
   if aws lambda get-function --function-name "$LAMBDA_FUNCTION_NAME" --region "$AWS_REGION" >/dev/null 2>&1; then
     log "Updating existing Lambda function..."
     aws lambda update-function-code \
       --function-name "$LAMBDA_FUNCTION_NAME" \
-      --zip-file "fileb://$zip_file" \
+      --s3-bucket "$S3_BUCKET" \
+      --s3-key "$s3_key" \
       --region "$AWS_REGION" \
       >/dev/null
     
@@ -381,7 +387,7 @@ deploy_lambda() {
       --role "$LAMBDA_ROLE_ARN" \
       --handler app.handler \
       --runtime python3.12 \
-      --zip-file "fileb://$zip_file" \
+      --code "S3Bucket=$S3_BUCKET,S3Key=$s3_key" \
       --timeout 30 \
       --memory-size 512 \
       --region "$AWS_REGION" \
