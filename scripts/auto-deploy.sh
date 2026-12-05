@@ -9,6 +9,10 @@
 
 set -e
 
+if [ -d "Mail-Helper" ]; then
+  rm -rf Mail-Helper
+fi
+
 # Color codes
 GREEN='\033[0;32m'
 YELLOW='\033[1;33m'
@@ -406,7 +410,6 @@ deploy_lambda() {
   aws lambda update-function-configuration \
     --function-name "$LAMBDA_FUNCTION_NAME" \
     --environment "Variables={
-      AWS_REGION=$AWS_REGION,
       DYNAMODB_THREADS_TABLE=$DYNAMODB_THREADS_TABLE,
       DYNAMODB_PREFERENCES_TABLE=$DYNAMODB_PREFERENCES_TABLE,
       S3_BUCKET_NAME=$S3_BUCKET
