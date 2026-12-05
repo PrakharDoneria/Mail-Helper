@@ -67,6 +67,13 @@ aws dynamodb list-tables --region ap-south-1
 # Should return: { "TableNames": [] } or existing tables
 ```
 
+`list-tables` only verifies that listing tables is allowed; it does not verify
+permission to create them. The auto-deploy script now prints the AWS CLI error
+when table creation fails. Check that the active IAM identity has
+`dynamodb:CreateTable` permission for the `EmailThreads` and `UserPreferences`
+tables. The deployment also uses `dynamodb:DescribeTable` to detect existing
+tables and wait for new tables to become available.
+
 ---
 
 #### 3. **Wrong AWS Region**

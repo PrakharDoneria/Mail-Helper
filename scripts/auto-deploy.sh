@@ -145,8 +145,8 @@ create_dynamodb_tables() {
       --billing-mode PAY_PER_REQUEST \
       --ttl-specification Enabled=true,AttributeName=ttl \
       --region "$AWS_REGION" \
-      >/dev/null 2>&1; then
-      error "Failed to create $DYNAMODB_THREADS_TABLE table. Check AWS permissions."
+      >/dev/null; then
+      error "Failed to create $DYNAMODB_THREADS_TABLE table. See the AWS CLI error above."
     fi
     
     log "Waiting for $DYNAMODB_THREADS_TABLE to be active (timeout: 60s)..."
@@ -172,8 +172,8 @@ create_dynamodb_tables() {
         AttributeName=ruleId,KeyType=RANGE \
       --billing-mode PAY_PER_REQUEST \
       --region "$AWS_REGION" \
-      >/dev/null 2>&1; then
-      error "Failed to create $DYNAMODB_PREFERENCES_TABLE table. Check AWS permissions."
+      >/dev/null; then
+      error "Failed to create $DYNAMODB_PREFERENCES_TABLE table. See the AWS CLI error above."
     fi
     
     log "Waiting for $DYNAMODB_PREFERENCES_TABLE to be active (timeout: 60s)..."
