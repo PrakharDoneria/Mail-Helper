@@ -356,7 +356,18 @@ deploy_lambda() {
   
   # Install dependencies
   log "Installing Python dependencies..."
-  pip install -r requirements.txt -t . --quiet 2>/dev/null || pip install -r requirements.txt -t .
+  pip install -r requirements.txt -t . \
+    --platform manylinux2014_x86_64 \
+    --implementation cp \
+    --python-version 3.12 \
+    --only-binary=:all: \
+    --upgrade --quiet 2>/dev/null || \
+  pip install -r requirements.txt -t . \
+    --platform manylinux2014_x86_64 \
+    --implementation cp \
+    --python-version 3.12 \
+    --only-binary=:all: \
+    --upgrade
   
   # Create zip
   log "Creating deployment package..."
@@ -453,6 +464,7 @@ deploy_lambda() {
     --principal "*" \
     --region "$AWS_REGION" >/dev/null 2>&1 || true
 
+  LAMBDA_FUNCTION_URL="${LAMBDA_FUNCTION_URL%/}"
   log "Lambda Function URL: $LAMBDA_FUNCTION_URL"
   
   # Cleanup
