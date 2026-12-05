@@ -1,0 +1,611 @@
+#!/bin/bash
+#
+# Email Reply Agent - Complete Auto-Deploy Script
+# Handles: environment setup, AWS resource creation, backend/frontend deployment
+# Returns: Frontend URL + Lambda Function URL
+#
+# Usage: bash scripts/auto-deploy.sh
+#
+
+set -e
+
+# Color codes
+GREEN='\033[0;32m'
+YELLOW='\033[1;33m'
+RED='\033[0;31m'
+BLUE='\033[0;34m'
+NC='\033[0m'
+
+# Utility functions
+log() { echo -e "${GREEN}[✓]${NC} $1"; }
+info() { echo -e "${BLUE}[i]${NC} $1"; }
+warn() { echo -e "${YELLOW}[!]${NC} $1"; }
+error() { echo -e "${RED}[✗]${NC} $1"; exit 1; }
+header() { echo -e "\n${BLUE}========================================${NC}\n$1\n${BLUE}========================================${NC}\n"; }
+
+# Configuration
+AWS_REGION="${AWS_REGION:-ap-south-1}"
+PROJECT_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+BACKEND_DIR="$PROJECT_ROOT/backend"
+FRONTEND_DIR="$PROJECT_ROOT/frontend"
+SCRIPTS_DIR="$PROJECT_ROOT/scripts"
+
+# Constants
+LAMBDA_FUNCTION_NAME="email-reply-agent-api"
+DYNAMODB_THREADS_TABLE="EmailThreads"
+DYNAMODB_PREFERENCES_TABLE="UserPreferences"
+AMPLIFY_APP_NAME="email-reply-agent"
+ENVIRONMENT="${ENVIRONMENT:-production}"
+
+# Global variables
+AWS_ACCOUNT_ID=""
+S3_BUCKET=""
+LAMBDA_ROLE_ARN=""
+LAMBDA_FUNCTION_URL=""
+FRONTEND_URL=""
+
+# ============================================================================
+# Check Prerequisites
+# ============================================================================
+
+check_prerequisites() {
+  header "Checking Prerequisites"
+  
+  local missing=0
+  
+  # Check AWS CLI
+  if ! command -v aws &> /dev/null; then
+    error "AWS CLI not found. Install: https://docs.aws.amazon.com/cli/latest/userguide/getting-started-install.html"
+  fi
+  log "AWS CLI found"
+  
+  # Check AWS credentials
+  if ! aws sts get-caller-identity &>/dev/null; then
+    error "AWS credentials not configured. Run: aws configure"
+  fi
+  log "AWS credentials valid"
+  
+  # Check other tools
+  for tool in zip node npm python3 git; do
+    if ! command -v $tool &> /dev/null; then
+      warn "$tool not found"
+      missing=$((missing + 1))
+    else
+      log "$tool found"
+    fi
+  done
+  
+  if [ $missing -gt 0 ]; then
+    error "Missing required tools: $missing"
+  fi
+  
+  # Get AWS Account ID
+  AWS_ACCOUNT_ID=$(aws sts get-caller-identity --query Account --output text)
+  log "AWS Account ID: $AWS_ACCOUNT_ID"
+  
+  # Set bucket name
+  S3_BUCKET="email-reply-agent-files-${AWS_ACCOUNT_ID}-${AWS_REGION}"
+  
+  # Set role name
+  LAMBDA_ROLE_NAME="${LAMBDA_FUNCTION_NAME}-role"
+}
+
+# ============================================================================
+# Setup Environment Variables
+# ============================================================================
+
+setup_env_variables() {
+  header "Setting Up Environment Variables"
+  
+  # Backend .env
+  if [ -f "$BACKEND_DIR/.env" ]; then
+    warn "Backend .env already exists, skipping"
+  else
+    log "Creating backend/.env"
+    cat > "$BACKEND_DIR/.env" << EOF
+AWS_REGION=$AWS_REGION
+AWS_ACCOUNT_ID=$AWS_ACCOUNT_ID
+DYNAMODB_THREADS_TABLE=$DYNAMODB_THREADS_TABLE
+DYNAMODB_PREFERENCES_TABLE=$DYNAMODB_PREFERENCES_TABLE
+S3_BUCKET_NAME=$S3_BUCKET
+DEFAULT_USER_ID=default_father_profile
+DEFAULT_MODEL_ID=openai.gpt-6.2-sol
+ENVIRONMENT=$ENVIRONMENT
+DEBUG=false
+EOF
+    log "Backend .env created"
+  fi
+  
+  # Frontend .env.local (will be populated after Lambda deployment)
+  if [ -f "$FRONTEND_DIR/.env.local" ]; then
+    warn "Frontend .env.local already exists, skipping"
+  else
+    log "Frontend .env.local will be created after Lambda deployment"
+  fi
+}
+
+# ============================================================================
+# Create AWS Resources
+# ============================================================================
+
+create_dynamodb_tables() {
+  header "Creating DynamoDB Tables"
+  
+  # EmailThreads table
+  if aws dynamodb describe-table --table-name "$DYNAMODB_THREADS_TABLE" --region "$AWS_REGION" &>/dev/null; then
+    warn "Table $DYNAMODB_THREADS_TABLE already exists"
+  else
+    log "Creating table $DYNAMODB_THREADS_TABLE..."
+    aws dynamodb create-table \
+      --table-name "$DYNAMODB_THREADS_TABLE" \
+      --attribute-definitions AttributeName=threadId,AttributeType=S \
+      --key-schema AttributeName=threadId,KeyType=HASH \
+      --billing-mode PAY_PER_REQUEST \
+      --ttl-specification Enabled=true,AttributeName=ttl \
+      --region "$AWS_REGION" \
+      >/dev/null 2>&1
+    
+    log "Waiting for $DYNAMODB_THREADS_TABLE to be active..."
+    aws dynamodb wait table-exists --table-name "$DYNAMODB_THREADS_TABLE" --region "$AWS_REGION"
+    log "Table $DYNAMODB_THREADS_TABLE ready"
+  fi
+  
+  # UserPreferences table
+  if aws dynamodb describe-table --table-name "$DYNAMODB_PREFERENCES_TABLE" --region "$AWS_REGION" &>/dev/null; then
+    warn "Table $DYNAMODB_PREFERENCES_TABLE already exists"
+  else
+    log "Creating table $DYNAMODB_PREFERENCES_TABLE..."
+    aws dynamodb create-table \
+      --table-name "$DYNAMODB_PREFERENCES_TABLE" \
+      --attribute-definitions \
+        AttributeName=userId,AttributeType=S \
+        AttributeName=ruleId,AttributeType=S \
+      --key-schema \
+        AttributeName=userId,KeyType=HASH \
+        AttributeName=ruleId,KeyType=RANGE \
+      --billing-mode PAY_PER_REQUEST \
+      --region "$AWS_REGION" \
+      >/dev/null 2>&1
+    
+    log "Waiting for $DYNAMODB_PREFERENCES_TABLE to be active..."
+    aws dynamodb wait table-exists --table-name "$DYNAMODB_PREFERENCES_TABLE" --region "$AWS_REGION"
+    log "Table $DYNAMODB_PREFERENCES_TABLE ready"
+  fi
+}
+
+create_s3_bucket() {
+  header "Creating S3 Bucket"
+  
+  if aws s3api head-bucket --bucket "$S3_BUCKET" --region "$AWS_REGION" 2>/dev/null; then
+    warn "Bucket $S3_BUCKET already exists"
+  else
+    log "Creating bucket $S3_BUCKET..."
+    if [ "$AWS_REGION" = "us-east-1" ]; then
+      aws s3api create-bucket \
+        --bucket "$S3_BUCKET" \
+        --region "$AWS_REGION" \
+        >/dev/null 2>&1
+    else
+      aws s3api create-bucket \
+        --bucket "$S3_BUCKET" \
+        --region "$AWS_REGION" \
+        --create-bucket-configuration LocationConstraint="$AWS_REGION" \
+        >/dev/null 2>&1
+    fi
+    log "Bucket created"
+  fi
+  
+  # Block public access
+  log "Blocking public access..."
+  aws s3api put-public-access-block \
+    --bucket "$S3_BUCKET" \
+    --public-access-block-configuration "BlockPublicAcls=true,IgnorePublicAcls=true,BlockPublicPolicy=true,RestrictPublicBuckets=true" \
+    >/dev/null 2>&1
+  
+  # Add lifecycle rule
+  log "Adding 7-day lifecycle rule..."
+  aws s3api put-bucket-lifecycle-configuration \
+    --bucket "$S3_BUCKET" \
+    --lifecycle-configuration '{
+      "Rules": [{
+        "Id": "DeleteOldAttachments",
+        "Status": "Enabled",
+        "Expiration": {"Days": 7},
+        "Filter": {"Prefix": "threads/"}
+      }]
+    }' \
+    >/dev/null 2>&1
+  
+  log "S3 bucket ready"
+}
+
+create_lambda_role() {
+  header "Creating Lambda IAM Role"
+  
+  if aws iam get-role --role-name "$LAMBDA_ROLE_NAME" >/dev/null 2>&1; then
+    warn "Role $LAMBDA_ROLE_NAME already exists"
+    LAMBDA_ROLE_ARN=$(aws iam get-role --role-name "$LAMBDA_ROLE_NAME" --query 'Role.Arn' --output text)
+  else
+    log "Creating role $LAMBDA_ROLE_NAME..."
+    LAMBDA_ROLE_ARN=$(aws iam create-role \
+      --role-name "$LAMBDA_ROLE_NAME" \
+      --assume-role-policy-document '{
+        "Version": "2012-10-17",
+        "Statement": [{
+          "Effect": "Allow",
+          "Principal": {"Service": "lambda.amazonaws.com"},
+          "Action": "sts:AssumeRole"
+        }]
+      }' \
+      --query 'Role.Arn' \
+      --output text)
+    log "Role created: $LAMBDA_ROLE_ARN"
+  fi
+  
+  # Attach DynamoDB policy
+  log "Attaching DynamoDB policy..."
+  aws iam put-role-policy \
+    --role-name "$LAMBDA_ROLE_NAME" \
+    --policy-name "dynamodb-access" \
+    --policy-document "{
+      \"Version\": \"2012-10-17\",
+      \"Statement\": [{
+        \"Effect\": \"Allow\",
+        \"Action\": [\"dynamodb:*\"],
+        \"Resource\": [
+          \"arn:aws:dynamodb:${AWS_REGION}:${AWS_ACCOUNT_ID}:table/${DYNAMODB_THREADS_TABLE}*\",
+          \"arn:aws:dynamodb:${AWS_REGION}:${AWS_ACCOUNT_ID}:table/${DYNAMODB_PREFERENCES_TABLE}*\"
+        ]
+      }]
+    }" \
+    >/dev/null 2>&1
+  
+  # Attach S3 policy
+  log "Attaching S3 policy..."
+  aws iam put-role-policy \
+    --role-name "$LAMBDA_ROLE_NAME" \
+    --policy-name "s3-access" \
+    --policy-document "{
+      \"Version\": \"2012-10-17\",
+      \"Statement\": [{
+        \"Effect\": \"Allow\",
+        \"Action\": [\"s3:*\"],
+        \"Resource\": \"arn:aws:s3:::${S3_BUCKET}/*\"
+      }]
+    }" \
+    >/dev/null 2>&1
+  
+  # Attach Bedrock policy
+  log "Attaching Bedrock policy..."
+  aws iam put-role-policy \
+    --role-name "$LAMBDA_ROLE_NAME" \
+    --policy-name "bedrock-access" \
+    --policy-document '{
+      "Version": "2012-10-17",
+      "Statement": [{
+        "Effect": "Allow",
+        "Action": ["bedrock:*"],
+        "Resource": "*"
+      }]
+    }' \
+    >/dev/null 2>&1
+  
+  # Attach CloudWatch Logs policy
+  log "Attaching CloudWatch Logs policy..."
+  aws iam attach-role-policy \
+    --role-name "$LAMBDA_ROLE_NAME" \
+    --policy-arn "arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole" \
+    >/dev/null 2>&1 || true
+  
+  log "IAM role ready"
+  log "Waiting 5s for IAM propagation..."
+  sleep 5
+}
+
+# ============================================================================
+# Deploy Lambda Function
+# ============================================================================
+
+deploy_lambda() {
+  header "Deploying Lambda Function"
+  
+  local zip_file="/tmp/lambda-function-$(date +%s).zip"
+  local temp_dir="/tmp/email-reply-agent-lambda-$$"
+  
+  # Create temp directory
+  mkdir -p "$temp_dir"
+  cp -r "$BACKEND_DIR"/* "$temp_dir/"
+  
+  cd "$temp_dir"
+  
+  # Install dependencies
+  log "Installing Python dependencies..."
+  mkdir -p python
+  pip install -r requirements.txt -t python/ --quiet 2>/dev/null || pip install -r requirements.txt -t python/
+  
+  # Create zip
+  log "Creating deployment package..."
+  zip -r "$zip_file" . \
+    -x ".git*" ".env*" "__pycache__/*" "*.pyc" "venv/*" "*.egg-info/*" \
+    >/dev/null 2>&1
+  
+  cd - >/dev/null
+  
+  # Check if function exists
+  if aws lambda get-function --function-name "$LAMBDA_FUNCTION_NAME" --region "$AWS_REGION" >/dev/null 2>&1; then
+    log "Updating existing Lambda function..."
+    aws lambda update-function-code \
+      --function-name "$LAMBDA_FUNCTION_NAME" \
+      --zip-file "fileb://$zip_file" \
+      --region "$AWS_REGION" \
+      >/dev/null 2>&1
+    
+    # Wait for update to complete
+    sleep 3
+  else
+    log "Creating new Lambda function..."
+    aws lambda create-function \
+      --function-name "$LAMBDA_FUNCTION_NAME" \
+      --role "$LAMBDA_ROLE_ARN" \
+      --handler app.handler \
+      --runtime python3.12 \
+      --zip-file "fileb://$zip_file" \
+      --timeout 30 \
+      --memory-size 512 \
+      --region "$AWS_REGION" \
+      >/dev/null 2>&1
+  fi
+  
+  # Update environment variables
+  log "Setting environment variables..."
+  aws lambda update-function-configuration \
+    --function-name "$LAMBDA_FUNCTION_NAME" \
+    --environment "Variables={
+      AWS_REGION=$AWS_REGION,
+      DYNAMODB_THREADS_TABLE=$DYNAMODB_THREADS_TABLE,
+      DYNAMODB_PREFERENCES_TABLE=$DYNAMODB_PREFERENCES_TABLE,
+      S3_BUCKET_NAME=$S3_BUCKET
+    }" \
+    --region "$AWS_REGION" \
+    >/dev/null 2>&1
+  
+  # Create or get Function URL
+  log "Setting up Lambda Function URL..."
+  if aws lambda get-function-url-config --function-name "$LAMBDA_FUNCTION_NAME" --region "$AWS_REGION" >/dev/null 2>&1; then
+    warn "Function URL already exists"
+    LAMBDA_FUNCTION_URL=$(aws lambda get-function-url-config \
+      --function-name "$LAMBDA_FUNCTION_NAME" \
+      --region "$AWS_REGION" \
+      --query 'FunctionUrl' \
+      --output text)
+  else
+    LAMBDA_FUNCTION_URL=$(aws lambda create-function-url-config \
+      --function-name "$LAMBDA_FUNCTION_NAME" \
+      --auth-type NONE \
+      --cors "AllowOrigins=*,AllowMethods=GET;POST;DELETE;OPTIONS,AllowHeaders=*" \
+      --region "$AWS_REGION" \
+      --query 'FunctionUrl' \
+      --output text)
+  fi
+  
+  log "Lambda Function URL: $LAMBDA_FUNCTION_URL"
+  
+  # Cleanup
+  rm -rf "$temp_dir" "$zip_file"
+}
+
+# ============================================================================
+# Build & Deploy Frontend
+# ============================================================================
+
+build_frontend() {
+  header "Building Frontend"
+  
+  cd "$FRONTEND_DIR"
+  
+  log "Installing npm dependencies..."
+  npm ci >/dev/null 2>&1 || npm install >/dev/null 2>&1
+  
+  log "Creating .env.local..."
+  cat > .env.local << EOF
+VITE_API_BASE_URL=$LAMBDA_FUNCTION_URL
+EOF
+  
+  log "Building with Vite..."
+  VITE_API_BASE_URL="$LAMBDA_FUNCTION_URL" npm run build >/dev/null 2>&1
+  
+  log "Frontend built to: $FRONTEND_DIR/dist"
+  
+  cd - >/dev/null
+}
+
+deploy_amplify() {
+  header "Deploying to Amplify"
+  
+  # Check if git repo exists
+  if [ ! -d "$PROJECT_ROOT/.git" ]; then
+    warn "No git repository found"
+    info "To deploy to Amplify, run:"
+    echo "  cd $PROJECT_ROOT"
+    echo "  git init"
+    echo "  git add ."
+    echo "  git commit -m 'Initial commit'"
+    echo "  git remote add origin <your-github-repo>"
+    echo "  git push -u origin main"
+    echo ""
+    echo "Then set up Amplify in AWS Console:"
+    echo "  1. Create new Amplify app"
+    echo "  2. Connect your repository"
+    echo "  3. Set environment variable: VITE_API_BASE_URL=$LAMBDA_FUNCTION_URL"
+    echo "  4. Deploy"
+    return 0
+  fi
+  
+  # Check if amplify CLI is installed
+  if ! command -v amplify &> /dev/null; then
+    warn "Amplify CLI not installed"
+    info "Install with: npm install -g @aws-amplify/cli"
+    info "Then run: amplify init && amplify add hosting && amplify publish"
+    return 0
+  fi
+  
+  log "Pushing to git repository..."
+  git -C "$PROJECT_ROOT" add -A 2>/dev/null || true
+  git -C "$PROJECT_ROOT" commit -m "Auto-deploy $(date +%Y-%m-%d\ %H:%M:%S)" 2>/dev/null || true
+  git -C "$PROJECT_ROOT" push 2>/dev/null || warn "Could not push to git"
+  
+  log "To complete Amplify deployment:"
+  echo "  1. Run: amplify init"
+  echo "  2. Run: amplify add hosting"
+  echo "  3. Run: amplify publish"
+}
+
+# ============================================================================
+# Output Results
+# ============================================================================
+
+output_results() {
+  header "✅ Deployment Complete"
+  
+  cat << EOF
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+📊 DEPLOYMENT SUMMARY
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+🔵 AWS RESOURCES
+  Region:              $AWS_REGION
+  Account ID:          $AWS_ACCOUNT_ID
+  
+📦 DYNAMODB TABLES
+  EmailThreads:        ✓ Ready
+  UserPreferences:     ✓ Ready
+  
+🪣 S3 BUCKET
+  Name:                $S3_BUCKET
+  Lifecycle:           7-day auto-delete
+  Public Access:       Blocked
+  
+⚡ LAMBDA FUNCTION
+  Name:                $LAMBDA_FUNCTION_NAME
+  Runtime:             Python 3.12
+  Memory:              512 MB
+  Timeout:             30 seconds
+  
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+🔗 ENDPOINTS
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+📡 Lambda Function URL (Backend API):
+   $LAMBDA_FUNCTION_URL
+
+📱 Frontend:
+   Local Build:       $FRONTEND_DIR/dist
+   Ready for:         Manual S3 upload or Amplify deployment
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+📋 NEXT STEPS
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+🚀 Option 1: Deploy Frontend to Amplify (Recommended)
+   
+   npm install -g @aws-amplify/cli
+   cd $PROJECT_ROOT
+   amplify init
+   amplify add hosting
+   amplify publish
+
+   Then set environment variable:
+   VITE_API_BASE_URL=$LAMBDA_FUNCTION_URL
+
+🚀 Option 2: Deploy Frontend to S3 + CloudFront
+   
+   aws s3 sync $FRONTEND_DIR/dist s3://your-bucket-name/
+   # Set up CloudFront distribution for S3 bucket
+
+🚀 Option 3: Local Testing
+   
+   VITE_API_BASE_URL=$LAMBDA_FUNCTION_URL npm run dev
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+✅ VERIFICATION
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+Test your Lambda API:
+  curl $LAMBDA_FUNCTION_URL/health
+
+View Lambda logs:
+  aws logs tail /aws/lambda/$LAMBDA_FUNCTION_NAME --follow
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+Environment file saved to: $BACKEND_DIR/.env
+Frontend config saved to: $FRONTEND_DIR/.env.local
+
+🎉 Ready to use! Start composing AI-powered emails.
+
+EOF
+
+  # Save URLs to file for easy access
+  cat > "$PROJECT_ROOT/DEPLOYMENT_URLS.txt" << EOF
+# Email Reply Agent - Deployment URLs
+# Generated: $(date)
+
+LAMBDA_FUNCTION_URL=$LAMBDA_FUNCTION_URL
+FRONTEND_BUILD_DIR=$FRONTEND_DIR/dist
+AWS_REGION=$AWS_REGION
+AWS_ACCOUNT_ID=$AWS_ACCOUNT_ID
+
+# Environment Variables
+VITE_API_BASE_URL=$LAMBDA_FUNCTION_URL
+EOF
+
+  log "URLs saved to: $PROJECT_ROOT/DEPLOYMENT_URLS.txt"
+}
+
+# ============================================================================
+# Error Handler
+# ============================================================================
+
+cleanup() {
+  local exit_code=$?
+  if [ $exit_code -ne 0 ]; then
+    error "Deployment failed with exit code $exit_code"
+  fi
+}
+
+trap cleanup EXIT
+
+# ============================================================================
+# Main Execution
+# ============================================================================
+
+main() {
+  clear
+  
+  cat << "EOF"
+   _____ ___    ____  ____  ___           ___              _   
+  / ____/ __ \  / __ \/ __ \/   | _____  / _ ____________/ /_
+ / __/ / /_/ / / /_/ / __ \/ /| |/ ___/ / /_/ / ___/ ___/ __ \
+/ /___/ _, _/ / _, _/ /_/ / ___ / /    / __, / /__/ /  / / / /
+\____/_/ |_| /_/ |_|\____/_/  |_/_/    /_/  |_/\___/_/  /_/ /_/
+                                                                  
+        Email Reply & Revision Agent - Auto Deploy
+        
+EOF
+
+  log "Starting deployment process..."
+  
+  check_prerequisites
+  setup_env_variables
+  create_dynamodb_tables
+  create_s3_bucket
+  create_lambda_role
+  deploy_lambda
+  build_frontend
+  output_results
+  
+  log "Deployment completed successfully!"
+}
+
+# Run main function
+main
