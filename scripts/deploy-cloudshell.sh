@@ -91,12 +91,12 @@ aws s3api put-bucket-lifecycle-configuration \
   --bucket "$S3_BUCKET" \
   --lifecycle-configuration '{
     "Rules": [{
-      "Id": "Delete old attachments",
+      "ID": "Delete old attachments",
       "Status": "Enabled",
       "Expiration": {"Days": 7},
       "Filter": {"Prefix": "threads/"}
     }]
-  }' 2>/dev/null || true
+  }' >/dev/null
 
 # Create Lambda IAM role
 log "Setting up Lambda IAM role..."

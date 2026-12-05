@@ -240,7 +240,7 @@ create_s3_bucket() {
     --bucket "$S3_BUCKET" \
     --lifecycle-configuration '{
       "Rules": [{
-        "Id": "DeleteOldAttachments",
+        "ID": "DeleteOldAttachments",
         "Status": "Enabled",
         "Expiration": {"Days": 7},
         "Filter": {"Prefix": "threads/"}
