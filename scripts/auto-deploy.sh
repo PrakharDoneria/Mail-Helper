@@ -419,9 +419,11 @@ deploy_lambda() {
   # Create or get Function URL
   log "Setting up Lambda Function URL..."
   if aws lambda get-function-url-config --function-name "$LAMBDA_FUNCTION_NAME" --region "$AWS_REGION" >/dev/null 2>&1; then
-    warn "Function URL already exists"
-    LAMBDA_FUNCTION_URL=$(aws lambda get-function-url-config \
+    log "Updating existing Function URL config..."
+    LAMBDA_FUNCTION_URL=$(aws lambda update-function-url-config \
       --function-name "$LAMBDA_FUNCTION_NAME" \
+      --auth-type NONE \
+      --cors '{"AllowOrigins":["*"],"AllowMethods":["*"],"AllowHeaders":["*"]}' \
       --region "$AWS_REGION" \
       --query 'FunctionUrl' \
       --output text)
