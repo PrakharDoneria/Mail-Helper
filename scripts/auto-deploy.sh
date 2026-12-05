@@ -379,7 +379,9 @@ deploy_lambda() {
       >/dev/null
     
     # Wait for update to complete
-    sleep 3
+    aws lambda wait function-updated-v2 \
+      --function-name "$LAMBDA_FUNCTION_NAME" \
+      --region "$AWS_REGION"
   else
     log "Creating new Lambda function..."
     aws lambda create-function \
@@ -392,6 +394,11 @@ deploy_lambda() {
       --memory-size 512 \
       --region "$AWS_REGION" \
       >/dev/null
+
+    # Wait for function to become active before updating configuration
+    aws lambda wait function-active-v2 \
+      --function-name "$LAMBDA_FUNCTION_NAME" \
+      --region "$AWS_REGION"
   fi
   
   # Update environment variables
