@@ -34,7 +34,7 @@
   }
 
   .markdown-content {
-    @apply prose prose-sm max-w-none;
+    @apply text-sm leading-relaxed max-w-none;
   }
 }
 
