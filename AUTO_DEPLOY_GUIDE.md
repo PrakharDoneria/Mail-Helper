@@ -55,8 +55,8 @@ That's it! The script handles everything.
 
 ### Step 1: Clone Repository
 ```bash
-git clone <your-repo-url>
-cd Mail Helper
+git clone https://github.com/PrakharDoneria/Mail-Helper
+cd Mail-Helper
 ```
 
 ### Step 2: Configure AWS (if not already done)
@@ -108,7 +108,7 @@ After auto-deploy completes:
 npm install -g @aws-amplify/cli
 
 # Initialize Amplify
-cd Mail Helper
+cd Mail-Helper
 amplify init
 # Select: AWS region = ap-south-1
 # Select: profile = default

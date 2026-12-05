@@ -55,12 +55,12 @@ check_prerequisites() {
   
   # Check AWS CLI
   if ! command -v aws &> /dev/null; then
-    error "AWS CLI not found. Install: https://docs.aws.amazon.com/cli/latest/userguide/getting-started-install.html"
+    error "AWS CLI not found. Install from: https://docs.aws.amazon.com/cli/latest/userguide/getting-started-install.html"
   fi
   log "AWS CLI found"
   
   # Check AWS credentials
-  if ! aws sts get-caller-identity &>/dev/null; then
+  if ! aws sts get-caller-identity &>/dev/null 2>&1; then
     error "AWS credentials not configured. Run: aws configure"
   fi
   log "AWS credentials valid"
@@ -76,11 +76,13 @@ check_prerequisites() {
   done
   
   if [ $missing -gt 0 ]; then
-    error "Missing required tools: $missing"
+    error "Missing $missing required tools. Install them and try again."
   fi
   
   # Get AWS Account ID
-  AWS_ACCOUNT_ID=$(aws sts get-caller-identity --query Account --output text)
+  if ! AWS_ACCOUNT_ID=$(aws sts get-caller-identity --query Account --output text 2>/dev/null); then
+    error "Cannot retrieve AWS Account ID. Check your credentials with: aws sts get-caller-identity"
+  fi
   log "AWS Account ID: $AWS_ACCOUNT_ID"
   
   # Set bucket name
@@ -132,30 +134,35 @@ create_dynamodb_tables() {
   header "Creating DynamoDB Tables"
   
   # EmailThreads table
-  if aws dynamodb describe-table --table-name "$DYNAMODB_THREADS_TABLE" --region "$AWS_REGION" &>/dev/null; then
+  if aws dynamodb describe-table --table-name "$DYNAMODB_THREADS_TABLE" --region "$AWS_REGION" &>/dev/null 2>&1; then
     warn "Table $DYNAMODB_THREADS_TABLE already exists"
   else
     log "Creating table $DYNAMODB_THREADS_TABLE..."
-    aws dynamodb create-table \
+    if ! aws dynamodb create-table \
       --table-name "$DYNAMODB_THREADS_TABLE" \
       --attribute-definitions AttributeName=threadId,AttributeType=S \
       --key-schema AttributeName=threadId,KeyType=HASH \
       --billing-mode PAY_PER_REQUEST \
       --ttl-specification Enabled=true,AttributeName=ttl \
       --region "$AWS_REGION" \
-      >/dev/null 2>&1
+      >/dev/null 2>&1; then
+      error "Failed to create $DYNAMODB_THREADS_TABLE table. Check AWS permissions."
+    fi
     
-    log "Waiting for $DYNAMODB_THREADS_TABLE to be active..."
-    aws dynamodb wait table-exists --table-name "$DYNAMODB_THREADS_TABLE" --region "$AWS_REGION"
-    log "Table $DYNAMODB_THREADS_TABLE ready"
+    log "Waiting for $DYNAMODB_THREADS_TABLE to be active (timeout: 60s)..."
+    if ! timeout 60 aws dynamodb wait table-exists --table-name "$DYNAMODB_THREADS_TABLE" --region "$AWS_REGION" 2>/dev/null; then
+      warn "Table creation may still be in progress. You can check manually in AWS Console."
+    else
+      log "Table $DYNAMODB_THREADS_TABLE ready"
+    fi
   fi
   
   # UserPreferences table
-  if aws dynamodb describe-table --table-name "$DYNAMODB_PREFERENCES_TABLE" --region "$AWS_REGION" &>/dev/null; then
+  if aws dynamodb describe-table --table-name "$DYNAMODB_PREFERENCES_TABLE" --region "$AWS_REGION" &>/dev/null 2>&1; then
     warn "Table $DYNAMODB_PREFERENCES_TABLE already exists"
   else
     log "Creating table $DYNAMODB_PREFERENCES_TABLE..."
-    aws dynamodb create-table \
+    if ! aws dynamodb create-table \
       --table-name "$DYNAMODB_PREFERENCES_TABLE" \
       --attribute-definitions \
         AttributeName=userId,AttributeType=S \
@@ -165,11 +172,16 @@ create_dynamodb_tables() {
         AttributeName=ruleId,KeyType=RANGE \
       --billing-mode PAY_PER_REQUEST \
       --region "$AWS_REGION" \
-      >/dev/null 2>&1
+      >/dev/null 2>&1; then
+      error "Failed to create $DYNAMODB_PREFERENCES_TABLE table. Check AWS permissions."
+    fi
     
-    log "Waiting for $DYNAMODB_PREFERENCES_TABLE to be active..."
-    aws dynamodb wait table-exists --table-name "$DYNAMODB_PREFERENCES_TABLE" --region "$AWS_REGION"
-    log "Table $DYNAMODB_PREFERENCES_TABLE ready"
+    log "Waiting for $DYNAMODB_PREFERENCES_TABLE to be active (timeout: 60s)..."
+    if ! timeout 60 aws dynamodb wait table-exists --table-name "$DYNAMODB_PREFERENCES_TABLE" --region "$AWS_REGION" 2>/dev/null; then
+      warn "Table creation may still be in progress. You can check manually in AWS Console."
+    else
+      log "Table $DYNAMODB_PREFERENCES_TABLE ready"
+    fi
   fi
 }
 
@@ -569,7 +581,16 @@ EOF
 cleanup() {
   local exit_code=$?
   if [ $exit_code -ne 0 ]; then
+    echo ""
     error "Deployment failed with exit code $exit_code"
+    echo ""
+    echo "Troubleshooting steps:"
+    echo "1. Check AWS credentials: aws sts get-caller-identity"
+    echo "2. Check AWS permissions: aws iam get-user"
+    echo "3. Check DynamoDB access: aws dynamodb list-tables --region ap-south-1"
+    echo "4. View full error output by running: bash scripts/auto-deploy.sh 2>&1 | tee deployment.log"
+    echo ""
+    echo "For more help, see AUTO_DEPLOY_GUIDE.md"
   fi
 }
 
@@ -583,12 +604,14 @@ main() {
   clear
   
   cat << "EOF"
-   _____ ___    ____  ____  ___           ___              _   
-  / ____/ __ \  / __ \/ __ \/   | _____  / _ ____________/ /_
- / __/ / /_/ / / /_/ / __ \/ /| |/ ___/ / /_/ / ___/ ___/ __ \
-/ /___/ _, _/ / _, _/ /_/ / ___ / /    / __, / /__/ /  / / / /
-\____/_/ |_| /_/ |_|\____/_/  |_/_/    /_/  |_/\___/_/  /_/ /_/
-                                                                  
+ ▄▀▀▀▀▀▀▀▄  █▀▀█   █▀▀█  ▄▀▀▀▀▀▀▀▀█       ▄▀▀▀▀▀▀▀▄  █▀▀█      █▀▀▀▄ ▄▀▀▀█  ▄▀▀▀▀▀▀▀▄  █▀▀█ █▀▀█         ▄▀▀▀▀▀▀▀▀█ █▀▀▀▀▀▀▀▀▄ 
+█   ▄▄▄   █ █  █   █  █ █   ▄▄▄▄▄▄█      █   ▄▄▄   █ █  █      █    ▀    █ █   ▄▄▄   █ █  █ █  █        █  █▄▄▄▄▄▄█ █  ▄▄▄▄   █
+█  █   █  █ █  █   █  █ █  ▀▄▄▄▄         █  █   █  █ █  █      █  █▄ ▄█  █ █  █   █  █ █  █ █  █        █  █▄▄▄▄▄   █  █▄▄▄▀  █
+▀  ▀▄▄▄█  ▄ ▀  ▀ ▄ █  ▄  ▀▄     ▀▄       ▀  ▀▄▄▄█  ▄ ▀  ▄      ▀  █ ▀ █  ▄ ▀  ▀▄▄▄█  ▄ ▀  ▄ ▀  ▀        ▀       █   ▀        ▄ 
+█         █ █  █▀ ▀█  █    ▀▀▀▀▄  █      █         █ █  █      █  █   █  █ █         █ █  █ █  █        █  █▀▀▀▀▀   █  █▀▀▀▄  █
+█  █▀▀▀█  █ █    ▄    █ █▀▀▀▀▀▀   █      █  █▀▀▀█  █ █  █      █  █   █  █ █  █▀▀▀█  █ █  █ █  █▀▀▀▀▀▀█ █  █▀▀▀▀▀▀█ █  █   █  █
+█▄▄█   █▄▄█ █▄▄▄▀ ▀▄▄▄█ █▄▄▄▄▄▄▄▄▀       █▄▄█   █▄▄█ █▄▄█      █▄▄█   █▄▄█ █▄▄█   █▄▄█ █▄▄█  ▀▄▄▄▄▄▄▄▄█  ▀▄▄▄▄▄▄▄▄█ █▄▄█   █▄▄█                                                                
+ 
         Email Reply & Revision Agent - Auto Deploy
         
 EOF

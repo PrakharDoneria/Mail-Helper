@@ -45,13 +45,16 @@ A mobile-first, serverless PWA for composing and iterating on professional email
 
 ```bash
 # 1. Clone repository
-git clone <your-repo-url>
-cd Mail Helper
+git clone https://github.com/PrakharDoneria/Mail-Helper
+cd Mail-Helper
 
-# 2. Auto-deploy (creates all AWS resources + builds frontend)
+# 2. Run diagnostic to verify setup
+bash scripts/diagnose.sh
+
+# 3. If diagnostic passes, run auto-deploy
 bash scripts/auto-deploy.sh
 
-# 3. Deploy frontend to Amplify (optional)
+# 4. Deploy frontend to Amplify (optional)
 amplify init && amplify add hosting && amplify publish
 ```
 
@@ -451,29 +454,105 @@ aws bedrock-runtime converse \
 
 ## 🐛 Troubleshooting
 
-### Auto-Deploy Issues
+### Quick Diagnostic
+
+Before running auto-deploy, verify your AWS setup:
+
+```bash
+bash scripts/diagnose.sh
+```
+
+This checks:
+- AWS CLI installed
+- AWS credentials configured
+- AWS region set to ap-south-1
+- DynamoDB, S3, Lambda, Bedrock access
+- Node.js, Python, Git installed
+
+**All green?** Run:
+```bash
+bash scripts/auto-deploy.sh
+```
+
+---
+
+### Common Issues & Solutions
+
+#### "Deployment failed" or "AccessDenied"
+
+**Cause:** AWS permissions not set up  
+**Solution:**
+1. Run diagnostic: `bash scripts/diagnose.sh`
+2. Check which service failed
+3. See [TROUBLESHOOTING.md](TROUBLESHOOTING.md) for detailed fixes
+
+**Quick fix for permissions:**
+```bash
+# In AWS Console, attach these policies to your IAM user:
+# - AmazonDynamoDBFullAccess
+# - AmazonS3FullAccess
+# - AWSLambdaFullAccess
+# - AmazonBedrockFullAccess
+# - IAMFullAccess
+```
+
+#### "AWS CLI not found"
+
+```bash
+# Install AWS CLI
+# macOS: brew install awscli
+# Linux: apt-get install awscli
+# Windows: Download from https://docs.aws.amazon.com/cli/latest/userguide/getting-started-install.html
+```
+
+#### "AWS credentials not configured"
+
+```bash
+aws configure
+# Enter your Access Key ID, Secret Access Key, region (ap-south-1), output format (json)
+```
+
+#### "DynamoDB table creation timeout"
+
+```bash
+# Wait a bit and try again
+sleep 30
+bash scripts/auto-deploy.sh
+
+# Or check AWS Console to see if table was actually created
+aws dynamodb list-tables --region ap-south-1
+```
+
+---
+
+### Auto-Deploy Specific Issues
+
+| Error | Cause | Solution |
+|-------|-------|----------|
+| **Exit code 252** | DynamoDB creation failed | Check TROUBLESHOOTING.md |
+| **AccessDenied** | Insufficient IAM permissions | Add required policies |
+| **Service unavailable** | Service not in region | Change region or enable service |
+| **Timeout** | Long-running operation | Wait and retry |
+| **Credentials not configured** | AWS not set up | Run `aws configure` |
+
+---
+
+### General AWS Issues
 
 | Issue | Solution |
 |-------|----------|
-| **AWS CLI not found** | Install from https://docs.aws.amazon.com/cli/latest/userguide/getting-started-install.html |
-| **AWS credentials not configured** | Run `aws configure` with your credentials |
-| **Missing Node.js or Python** | Install from nodejs.org and python.org |
-| **Permission denied on script** | Run `chmod +x scripts/auto-deploy.sh` |
-| **Script fails at DynamoDB** | Check AWS permissions: `aws iam get-user` |
-| **Lambda timeout** | Update timeout: `aws lambda update-function-configuration --function-name email-reply-agent-api --timeout 60 --region ap-south-1` |
-| **CORS errors** | Lambda URL is CORS-enabled by default; check frontend `VITE_API_BASE_URL` |
-| **Frontend build fails** | Clear and reinstall: `cd frontend && rm -rf node_modules && npm ci && npm run build` |
-
-### General Issues
-
-| Issue | Solution |
-|-------|----------|
+| **Lambda timeout** | Increase timeout: `aws lambda update-function-configuration --function-name email-reply-agent-api --timeout 60 --region ap-south-1` |
 | **Bedrock model not available** | Check region (ap-south-1) and model status in AWS Console |
 | **S3 upload fails** | Verify Lambda IAM role has S3 permissions |
 | **DynamoDB throttling** | Using PAY_PER_REQUEST (auto-scaling, no provisioning needed) |
+| **CORS errors** | Lambda URL is CORS-enabled by default; check frontend `VITE_API_BASE_URL` |
 | **PWA not installing** | Ensure `manifest.json` and `sw.js` are served correctly |
 
+---
+
 ### Verification Commands
+
+After deployment:
 
 ```bash
 # Test Lambda
@@ -485,10 +564,12 @@ aws logs tail /aws/lambda/email-reply-agent-api --follow
 # Check resources
 aws dynamodb list-tables --region ap-south-1
 aws s3 ls | grep email-reply-agent
-
-# Check Lambda function
-aws lambda get-function --function-name email-reply-agent-api --region ap-south-1
+aws lambda list-functions --region ap-south-1 | grep email-reply-agent-api
 ```
+
+---
+
+**See [TROUBLESHOOTING.md](TROUBLESHOOTING.md) for detailed troubleshooting guide.**
 
 ---
 
